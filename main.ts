@@ -211,19 +211,28 @@ function solve(buf) {
 
   // pass 2: collect count>threshold (<=9), and smallest-lex among count==threshold
   const above = []; // [count, off, len]
-  const tie = [];   // sorted lex asc, capped
-  let tieCap = 10;
+  const tie = [];   // [count, off, len], lex ascending, capped at 10
+  let tieWorstOff = 0, tieWorstLen = 0; // cached tie[9] word once tie is full
   function consider(count, off, wlen) {
     if (distinct > 10) {
       if (count < threshold) return;
       if (count > threshold) { above.push([count, off, wlen]); return; }
-      // count === threshold: keep smallest lex, cap = 10 - above.length (unknown yet; cap 10, trim later)
-      if (tie.length === 10 && cmpWord(off, wlen, tie[9][1], tie[9][2]) >= 0) return;
-      let pos = tie.length < 10 ? tie.length : 9;
-      while (pos > 0 && cmpWord(off, wlen, tie[pos - 1][1], tie[pos - 1][2]) < 0) {
-        tie[pos] = tie[pos - 1]; pos--;
+      // count === threshold: keep the lexicographically smallest words
+      // (capped at 10 here, trimmed to 10 - above.length later). Reject
+      // against the cached worst kept word, then binary-search the
+      // insertion point so each candidate costs O(log 10) word compares
+      // instead of a linear scan — each compare can be a long Buffer.compare,
+      // and tens of thousands of words can tie at the threshold count.
+      if (tie.length === 10 && cmpWord(off, wlen, tieWorstOff, tieWorstLen) >= 0) return;
+      let iLo = 0, iHi = tie.length;
+      while (iLo < iHi) {
+        const mid = (iLo + iHi) >> 1;
+        if (cmpWord(off, wlen, tie[mid][1], tie[mid][2]) < 0) iHi = mid; else iLo = mid + 1;
       }
-      tie[pos] = [count, off, wlen];
+      const keep = tie.length < 10 ? tie.length : 9;
+      for (let s = keep; s > iLo; s--) tie[s] = tie[s - 1];
+      tie[iLo] = [count, off, wlen];
+      if (tie.length === 10) { tieWorstOff = tie[9][1]; tieWorstLen = tie[9][2]; }
       return;
     }
     above.push([count, off, wlen]);
@@ -239,17 +248,24 @@ function solve(buf) {
   const need = 10 - above.length;
   const final = above.concat(tie.slice(0, need < 0 ? 0 : need));
   final.sort((a, b) => (b[0] - a[0]) || cmpWord(a[1], a[2], b[1], b[2]));
-  let out = '';
+  // Build the answer with one join over preallocated line slots instead of
+  // repeated string concatenation, so very long winning words do not pay
+  // cons-string flattening costs on every append.
+  const lines = new Array(final.length);
   for (let s = 0; s < final.length; s++) {
-    out += buf.toString('latin1', final[s][1], final[s][1] + final[s][2]) + ' ' + final[s][0] + '\n';
+    lines[s] = buf.toString('latin1', final[s][1], final[s][1] + final[s][2]) + ' ' + final[s][0] + '\n';
   }
-  return out;
+  return lines.join('');
 }
 
-const inputDir = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const names = readdirSync(inputDir);
+const inputDir = (process.env.MAKEFUN_INPUT_DIR ?? '/input').replace(/\/+$/, '');
+const outputDir = (process.env.MAKEFUN_OUTPUT_DIR ?? '/output').replace(/\/+$/, '');
+// Deterministic pick: readdir order is filesystem-dependent, so sort first
+// and prefer a ".in" case file; fail with a clear message instead of a
+// TypeError on undefined if the input directory is ever empty.
+const names = readdirSync(inputDir).sort();
 const inName = names.find((name) => name.endsWith('.in')) ?? names[0];
+if (inName === undefined) throw new Error('no input file in ' + inputDir);
 const outName = inName.endsWith('.in') ? inName.slice(0, -3) + '.out' : inName + '.out';
 const buf = readFileSync(inputDir + '/' + inName);
 mkdirSync(outputDir, { recursive: true });
